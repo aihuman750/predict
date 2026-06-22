@@ -4,6 +4,7 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "bot:runner": "node scripts/favorite-bot-runner.mjs",
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs"
   },

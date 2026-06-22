@@ -29,13 +29,18 @@ import {
   pointsWeekWindows,
   weiToNumber,
 } from "../public/points-core.mjs";
+import {
+  FAVORITE_BOT_STATUSES,
+  favoriteBotStatusLabel,
+} from "../scripts/favorite-bot-core.mjs";
 
 const FAVORITES_KEY = "favorites:v1";
+const BOT_CONTROL_KEY = "bot-control:v1";
 const REPORT_STATE_KEY = "report:price-state:v1";
 const WALLETS_KEY = "wallets:v1";
 const PREDICT_AUTH_KEY = "predict:auth:v1";
 const POINTS_LEADERBOARD_KEY = "points:leaderboard:v1";
-const DEPLOY_VERSION = "20260603-backtest-v2";
+const DEPLOY_VERSION = "20260622-favorite-bot-v1";
 const REWARDS_URL = "https://api.predalpha.xyz/api/markets/rewards";
 const PREDICT_GRAPHQL_URL = "https://graphql.predict.fun/graphql";
 const PREDICT_AUTH_MESSAGE_URL = "https://api.predict.fun/v1/auth/message";
@@ -46,6 +51,7 @@ const PREDICT_ORDERS_URL = "https://api.predict.fun/v1/orders";
 const PREDICT_POSITIONS_URL = "https://api.predict.fun/v1/positions";
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 const DEFAULT_OPENAI_MODEL = "gpt-5";
+const BOT_COMMAND_LIMIT = 500;
 const SESSION_COOKIE = "pa_session";
 const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
@@ -81,6 +87,15 @@ const ALLOWED_ORIGINS = new Set([
   "http://127.0.0.1:4173",
   "https://predict-favorites.aihuman750.workers.dev",
 ]);
+const DEFAULT_FAVORITE_BOT_STRATEGY = {
+  amountUsd: 100,
+  level: 2,
+  orderExpiresAtSec: null,
+  shares: null,
+  side: "both",
+};
+const FAVORITE_BOT_STRATEGY_SIDES = new Set(["yes", "no", "both"]);
+const FAVORITE_BOT_STATUS_SET = new Set(FAVORITE_BOT_STATUSES);
 function json(data, init = {}, origin = null) {
   return new Response(JSON.stringify(data), {
     ...init,
@@ -95,7 +110,7 @@ function json(data, init = {}, origin = null) {
 function corsHeaders(origin) {
   const allowOrigin = origin && (ALLOWED_ORIGINS.has(origin) || origin === "null") ? origin : "https://aihuman750.github.io";
   return {
-    "access-control-allow-headers": "content-type,x-report-token",
+    "access-control-allow-headers": "authorization,content-type,x-report-token",
     "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
     "access-control-allow-origin": allowOrigin,
     "cache-control": "no-store",
@@ -127,6 +142,17 @@ function isPrivateWalletApi(pathname) {
     || pathname === "/api/wallets/me/orders"
     || pathname.startsWith("/api/wallets/")
     || pathname.startsWith("/api/predict-auth/");
+}
+
+function isFavoriteBotRunnerApi(pathname) {
+  return pathname.startsWith("/api/bot/runner/");
+}
+
+function isFavoriteBotApi(pathname) {
+  return pathname === "/api/bot/status"
+    || pathname === "/api/bot/start"
+    || pathname === "/api/bot/stop-buying"
+    || isFavoriteBotRunnerApi(pathname);
 }
 
 function isPublicBacktestApi(pathname) {
@@ -374,6 +400,218 @@ function cleanFavorite(market) {
     key,
     title,
   };
+}
+
+function cleanStrategyNumber(value, fallback) {
+  if (value == null || value === "") return fallback;
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : fallback;
+}
+
+function cleanStrategyTimestamp(value, fallback) {
+  if (value == null || value === "") return fallback;
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
+}
+
+function cleanFavoriteBotStrategy(strategy) {
+  const side = String(strategy?.side || DEFAULT_FAVORITE_BOT_STRATEGY.side).toLowerCase();
+  const level = Number(strategy?.level);
+  return {
+    amountUsd: cleanStrategyNumber(strategy?.amountUsd, DEFAULT_FAVORITE_BOT_STRATEGY.amountUsd),
+    level: Number.isInteger(level) && level >= 1 && level <= 5 ? level : DEFAULT_FAVORITE_BOT_STRATEGY.level,
+    orderExpiresAtSec: cleanStrategyTimestamp(strategy?.orderExpiresAtSec, DEFAULT_FAVORITE_BOT_STRATEGY.orderExpiresAtSec),
+    shares: cleanStrategyNumber(strategy?.shares, DEFAULT_FAVORITE_BOT_STRATEGY.shares),
+    side: FAVORITE_BOT_STRATEGY_SIDES.has(side) ? side : DEFAULT_FAVORITE_BOT_STRATEGY.side,
+  };
+}
+
+function runnerAuthenticated(request, env) {
+  const expected = String(env.BOT_RUNNER_TOKEN || "");
+  if (!expected) return false;
+  const header = String(request.headers.get("authorization") || "");
+  return header.startsWith("Bearer ") && safeEqual(header.slice("Bearer ".length), expected);
+}
+
+function defaultBotControlState() {
+  return {
+    commands: [],
+    nextSequence: 0,
+    statuses: {},
+  };
+}
+
+function botMarketId(favorite = {}) {
+  return String(favorite.id || favorite.marketId || favorite.key || "").trim();
+}
+
+function botFavoriteKey(favorite = {}) {
+  return String(favorite.key || botMarketId(favorite)).trim();
+}
+
+function botRunId(sequence, favorite) {
+  return `favorite-bot-${sequence}-${botFavoriteKey(favorite) || botMarketId(favorite)}`;
+}
+
+function cleanFavoriteBotStatus(status) {
+  const value = String(status || "");
+  return FAVORITE_BOT_STATUS_SET.has(value) ? value : "error";
+}
+
+function normalizeBotControlState(value) {
+  const source = value && typeof value === "object" ? value : {};
+  const commands = Array.isArray(source.commands) ? source.commands : [];
+  const statuses = source.statuses && typeof source.statuses === "object" ? source.statuses : {};
+  return {
+    commands: commands.map(cleanBotCommand).filter(Boolean).slice(-BOT_COMMAND_LIMIT),
+    nextSequence: Math.max(0, Number(source.nextSequence) || 0),
+    statuses,
+  };
+}
+
+function cleanBotCommand(command) {
+  if (!command || typeof command !== "object") return null;
+  const sequence = Number(command.sequence);
+  const favorite = cleanFavorite(command.favorite);
+  if (!Number.isFinite(sequence) || sequence <= 0 || !favorite) return null;
+  const type = command.type === "stop_buying" ? "stop_buying" : command.type === "start" ? "start" : "";
+  if (!type) return null;
+  return {
+    createdAt: String(command.createdAt || new Date().toISOString()),
+    favorite,
+    runId: String(command.runId || botRunId(sequence, favorite)),
+    sequence,
+    type,
+  };
+}
+
+function normalizeBotStatusPayload(status) {
+  if (!status || typeof status !== "object") return null;
+  const marketId = String(status.marketId || "").trim();
+  const favoriteKey = String(status.favoriteKey || marketId).trim();
+  if (!favoriteKey && !marketId) return null;
+  const cleanStatus = cleanFavoriteBotStatus(status.status);
+  return {
+    favoriteKey,
+    marketId,
+    message: String(status.message || favoriteBotStatusLabel(cleanStatus)),
+    runId: String(status.runId || ""),
+    status: cleanStatus,
+    updatedAt: String(status.updatedAt || new Date().toISOString()),
+  };
+}
+
+function botStatusesForKeys(state, keys = []) {
+  const statuses = {};
+  for (const key of keys) {
+    const normalized = String(key || "").trim();
+    if (normalized && state.statuses[normalized]) statuses[normalized] = state.statuses[normalized];
+  }
+  return statuses;
+}
+
+async function readBotControlStateFromKv(env) {
+  const raw = await env.FAVORITES.get(BOT_CONTROL_KEY);
+  if (!raw) return defaultBotControlState();
+  try {
+    return normalizeBotControlState(JSON.parse(raw));
+  } catch {
+    return defaultBotControlState();
+  }
+}
+
+async function writeBotControlStateToKv(env, state) {
+  await env.FAVORITES.put(BOT_CONTROL_KEY, JSON.stringify(normalizeBotControlState(state)));
+}
+
+async function enqueueBotCommandInState(state, { favorite, type }) {
+  const sequence = Number(state.nextSequence || 0) + 1;
+  const snapshot = cleanFavorite({
+    ...favorite,
+    strategy: cleanFavoriteBotStrategy(favorite.strategy),
+  });
+  const command = {
+    createdAt: new Date().toISOString(),
+    favorite: snapshot,
+    runId: botRunId(sequence, snapshot),
+    sequence,
+    type,
+  };
+  state.nextSequence = sequence;
+  state.commands = [...state.commands, command].slice(-BOT_COMMAND_LIMIT);
+  const status = {
+    favoriteKey: botFavoriteKey(snapshot),
+    marketId: botMarketId(snapshot),
+    message: favoriteBotStatusLabel(type === "stop_buying" ? "stopped" : "queued"),
+    runId: command.runId,
+    status: type === "stop_buying" ? "stopped" : "queued",
+    updatedAt: command.createdAt,
+  };
+  state.statuses[status.favoriteKey] = status;
+  return { command, status };
+}
+
+async function handleBotControlStateRequest(request, state) {
+  const url = new URL(request.url);
+  if (url.pathname === "/status" && request.method === "GET") {
+    const keys = String(url.searchParams.get("keys") || "")
+      .split(",")
+      .map((key) => key.trim())
+      .filter(Boolean);
+    return { statuses: keys.length ? botStatusesForKeys(state, keys) : state.statuses };
+  }
+
+  if (url.pathname === "/commands" && request.method === "GET") {
+    const after = Number(url.searchParams.get("after") || 0);
+    return {
+      commands: state.commands.filter((command) => Number(command.sequence) > after),
+      nextSequence: state.nextSequence,
+    };
+  }
+
+  if (url.pathname === "/status" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    for (const row of Array.isArray(body.statuses) ? body.statuses : []) {
+      const status = normalizeBotStatusPayload(row);
+      if (status) state.statuses[status.favoriteKey] = status;
+    }
+    return { ok: true, statuses: state.statuses };
+  }
+
+  if ((url.pathname === "/start" || url.pathname === "/stop-buying") && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const favorite = cleanFavorite(body.favorite);
+    if (!favorite) return { error: "invalid_bot_favorite", status: 400 };
+    const type = url.pathname === "/stop-buying" ? "stop_buying" : "start";
+    return enqueueBotCommandInState(state, { favorite, type });
+  }
+
+  return { error: "not_found", status: 404 };
+}
+
+async function botControlFetch(env, pathname, init = {}) {
+  if (env.BOT_CONTROL) {
+    const id = env.BOT_CONTROL.idFromName("global");
+    const stub = env.BOT_CONTROL.get(id);
+    return stub.fetch(new Request(`https://bot-control.local${pathname}`, init));
+  }
+  const state = await readBotControlStateFromKv(env);
+  const payload = await handleBotControlStateRequest(new Request(`https://bot-control.local${pathname}`, init), state);
+  if (!payload.error) await writeBotControlStateToKv(env, state);
+  return json(payload, { status: typeof payload.status === "number" ? payload.status : 200 });
+}
+
+async function storedFavoriteForBot(env, body) {
+  const requested = cleanFavorite(body?.favorite || { key: body?.key, id: body?.marketId });
+  if (!requested) return null;
+  const key = botFavoriteKey(requested);
+  const favorites = await readFavorites(env);
+  const stored = favorites.find((favorite) => botFavoriteKey(favorite) === key || botMarketId(favorite) === key);
+  if (!stored) return null;
+  return cleanFavorite({
+    ...stored,
+    strategy: cleanFavoriteBotStrategy(body?.strategy || requested.strategy || stored.strategy),
+  });
 }
 
 function dateLabel(date) {
@@ -1486,7 +1724,8 @@ export async function handleRequest(request, env, deps = {}) {
 
   const requiresLogin = siteRequiresLogin(env);
   const privateSessionAuthenticated = await isSiteAuthenticated(request, env, deps);
-  const authenticated = requiresLogin ? privateSessionAuthenticated : true;
+  const botRunnerAuthenticated = isFavoriteBotRunnerApi(url.pathname) && runnerAuthenticated(request, env);
+  const authenticated = requiresLogin ? privateSessionAuthenticated || botRunnerAuthenticated : true;
   const hasPrivateSession = Boolean(env.SITE_PASSWORD) && privateSessionAuthenticated;
 
   if (url.pathname === "/api/site/status" && request.method === "GET") {
@@ -1506,8 +1745,59 @@ export async function handleRequest(request, env, deps = {}) {
     return json({ error: "auth_required" }, { status: 401 }, origin);
   }
 
+  if (isFavoriteBotRunnerApi(url.pathname) && !botRunnerAuthenticated) {
+    return json({ error: "auth_required" }, { status: 401 }, origin);
+  }
+
+  if (isFavoriteBotApi(url.pathname) && !isFavoriteBotRunnerApi(url.pathname) && !hasPrivateSession) {
+    return json({ error: "auth_required" }, { status: 401 }, origin);
+  }
+
   if (url.pathname === "/api/favorites" && request.method === "GET") {
     return json({ favorites: await readFavorites(env) }, {}, origin);
+  }
+
+  if (url.pathname === "/api/bot/status" && request.method === "GET") {
+    const response = await botControlFetch(env, `/status${url.search}`);
+    return json(await response.json(), { status: response.status }, origin);
+  }
+
+  if (url.pathname === "/api/bot/start" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const favorite = await storedFavoriteForBot(env, body);
+    if (!favorite) return json({ error: "invalid_bot_favorite" }, { status: 400 }, origin);
+    const response = await botControlFetch(env, "/start", {
+      body: JSON.stringify({ favorite }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    return json(await response.json(), { status: response.status }, origin);
+  }
+
+  if (url.pathname === "/api/bot/stop-buying" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const favorite = await storedFavoriteForBot(env, body);
+    if (!favorite) return json({ error: "invalid_bot_favorite" }, { status: 400 }, origin);
+    const response = await botControlFetch(env, "/stop-buying", {
+      body: JSON.stringify({ favorite }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    return json(await response.json(), { status: response.status }, origin);
+  }
+
+  if (url.pathname === "/api/bot/runner/commands" && request.method === "GET") {
+    const response = await botControlFetch(env, `/commands${url.search}`);
+    return json(await response.json(), { status: response.status }, origin);
+  }
+
+  if (url.pathname === "/api/bot/runner/status" && request.method === "POST") {
+    const response = await botControlFetch(env, "/status", {
+      body: await request.text(),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    return json(await response.json(), { status: response.status }, origin);
   }
 
   if (url.pathname === "/api/backtest/meta" && request.method === "GET") {
@@ -1561,6 +1851,20 @@ export async function handleRequest(request, env, deps = {}) {
     const next = [favorite, ...favorites.filter((item) => item.key !== favorite.key)];
     await writeFavorites(env, next);
     return json({ favorites: next }, {}, origin);
+  }
+
+  const strategyMatch = url.pathname.match(/^\/api\/favorites\/([^/]+)\/strategy$/);
+  if (strategyMatch && request.method === "POST") {
+    if (!writeAllowed(request, hasPrivateSession)) return json({ error: "origin_not_allowed" }, { status: 403 }, origin);
+    const key = decodeURIComponent(strategyMatch[1]);
+    const body = await request.json().catch(() => null);
+    const strategy = cleanFavoriteBotStrategy(body?.strategy);
+    const favorites = await readFavorites(env);
+    const favorite = favorites.find((item) => item.key === key);
+    if (!favorite) return json({ error: "favorite_not_found" }, { status: 404 }, origin);
+    const next = favorites.map((item) => (item.key === key ? { ...item, strategy } : item));
+    await writeFavorites(env, next);
+    return json({ favorite: { ...favorite, strategy }, favorites: next }, {}, origin);
   }
 
   if (url.pathname === "/api/wallets" && request.method === "GET") {
@@ -1710,6 +2014,19 @@ export async function handleRequest(request, env, deps = {}) {
   }
 
   return json({ error: "not_found" }, { status: 404 }, origin);
+}
+
+export class BotControl {
+  constructor(state) {
+    this.state = state;
+  }
+
+  async fetch(request) {
+    const current = normalizeBotControlState(await this.state.storage.get(BOT_CONTROL_KEY));
+    const payload = await handleBotControlStateRequest(request, current);
+    if (!payload.error) await this.state.storage.put(BOT_CONTROL_KEY, current);
+    return json(payload, { status: typeof payload.status === "number" ? payload.status : 200 });
+  }
 }
 
 export default {

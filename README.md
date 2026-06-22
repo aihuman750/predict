@@ -12,7 +12,8 @@ Production URLs:
 - Activate Points orderbook quantity totals and expandable bid/ask depth for each rewards market.
 - Direct market links to `https://predict.fun/market/<slug>`.
 - Favorite star on every market row.
-- Favorite list with latest Yes/No prices.
+- Favorite list with latest Yes/No prices, per-market bot strategy settings, execution buttons, and bot status chips.
+- Favorite bot control plane backed by a Cloudflare Durable Object; a separate VPS runner keeps high-frequency order state in SQLite and signs Predict Account orders with a Privy signer.
 - Wallet monitor page for Predict wallet positions.
 - Points monitor page for the top 200 weekly points accounts, with portfolio stats, public positions, cached trade details, and strategy summaries.
 - Position markets from monitored wallets are automatically merged into favorites.
@@ -46,13 +47,21 @@ Optional environment variable:
 
 The local server serves `public/`, proxies `/api/markets/rewards` to PredAlpha with a 15 second in-memory cache, and proxies `/api/markets/:id/orderbook` to Predict when `PREDICT_API_KEY` is set.
 
+Run the favorite bot runner locally in dry-run/control-plane mode:
+
+```bash
+BOT_RUNNER_TOKEN='<redacted>' npm run bot:runner
+```
+
+Live mode also requires `PREDICT_BOT_API_KEY`, `PREDICT_BOT_PRIVY_PRIVATE_KEY`, `PREDICT_BOT_ACCOUNT_ADDRESS`, `PREDICT_BOT_RPC_URL`, and `PREDICT_BOT_JWT`.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-The test suite covers rewards-table helpers, Activate Points orderbook filtering, points-monitor normalization, wallet/order formatting, market-summary generation, report markdown generation, Worker favorite APIs, public/private site access, Predict auth routing, wallet monitoring, self-order monitoring, and Worker report sending with mocked Feishu, OpenAI, and rewards responses.
+The test suite covers rewards-table helpers, Activate Points orderbook filtering, favorite bot strategy/runner helpers, points-monitor normalization, wallet/order formatting, market-summary generation, report markdown generation, Worker favorite and bot control APIs, public/private site access, Predict auth routing, wallet monitoring, self-order monitoring, and Worker report sending with mocked Feishu, OpenAI, and rewards responses.
 
 ## Deployment
 
@@ -62,12 +71,14 @@ Cloudflare Worker deploys the public site, favorite storage, points monitoring, 
 - Worker config: `wrangler.toml`
 - Worker name: `predict-favorites`
 - KV binding: `FAVORITES`
+- Durable Object binding: `BOT_CONTROL`
 - Static assets: `public/`, served publicly by the Worker when `SITE_ACCESS_MODE = "public"`.
 
 Worker vars:
 
 - `SITE_ACCESS_MODE = "public"` keeps the deployed site publicly accessible. Removing it or changing it to another value restores the password gate.
 - Wallet and Predict auth APIs still require a private `pa_session` in public mode so real wallet identifiers are not exposed through public reads.
+- Bot UI routes require a private `pa_session`; runner routes require `BOT_RUNNER_TOKEN`.
 
 Daily Feishu report:
 
@@ -85,6 +96,7 @@ Required GitHub Secrets:
 - `PREDICT_API_KEY`
 - `REPORT_TOKEN`
 - `SITE_PASSWORD`
+- `BOT_RUNNER_TOKEN`
 
 `SITE_PASSWORD` is still kept as a secret for private-mode login support and encrypted Predict JWT storage. Do not commit secret values to the repository.
 

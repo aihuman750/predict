@@ -255,6 +255,10 @@ input {
   padding: 0 10px;
 }
 
+.btn.ghost {
+  background: transparent;
+}
+
 .wallet-btn {
   white-space: nowrap;
 }
@@ -475,6 +479,105 @@ input {
   font-size: 12px;
   gap: 12px;
   white-space: nowrap;
+}
+
+.favorite-bot-panel {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  grid-column: 1 / -1;
+  padding-left: 34px;
+}
+
+.strategy-group,
+.strategy-field,
+.bot-actions {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.strategy-label {
+  color: var(--ink-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.strategy-options {
+  display: inline-flex;
+}
+
+.strategy-option {
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  color: var(--ink-2);
+  cursor: pointer;
+  font-size: 12px;
+  height: 26px;
+  min-width: 34px;
+  padding: 0 8px;
+}
+
+.strategy-option:first-child {
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+
+.strategy-option:last-child {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.strategy-option + .strategy-option {
+  margin-left: -1px;
+}
+
+.strategy-option.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  position: relative;
+}
+
+.strategy-input {
+  height: 26px;
+  max-width: 94px;
+  padding: 0 8px;
+}
+
+.strategy-time-input {
+  max-width: 180px;
+}
+
+.bot-status-chip {
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  color: var(--ink-2);
+  display: inline-flex;
+  font-size: 11px;
+  line-height: 1;
+  margin-left: 6px;
+  padding: 3px 7px;
+  vertical-align: middle;
+}
+
+.bot-status-running,
+.bot-status-resting,
+.bot-status-requote,
+.bot-status-selling_market {
+  border-color: color-mix(in srgb, var(--accent), transparent 55%);
+  color: var(--accent);
+}
+
+.bot-status-manual_attention,
+.bot-status-error {
+  border-color: #ef4444;
+  color: #ef4444;
+}
+
+.bot-status-completed,
+.bot-status-stopped {
+  border-color: #22c55e;
+  color: #16a34a;
 }
 
 .wallet-card {
@@ -1316,6 +1419,11 @@ input {
   }
 
   .favorite-prices {
+    padding-left: 38px;
+  }
+
+  .favorite-bot-panel {
+    align-items: flex-start;
     padding-left: 38px;
   }
 

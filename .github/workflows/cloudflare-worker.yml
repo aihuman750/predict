@@ -32,7 +32,9 @@ jobs:
           printf '%s' "$PREDICT_API_KEY" | npx wrangler@latest secret put PREDICT_API_KEY
           printf '%s' "$OPENAI_API_KEY" | npx wrangler@latest secret put OPENAI_API_KEY
           printf '%s' "$SITE_PASSWORD" | npx wrangler@latest secret put SITE_PASSWORD
+          printf '%s' "$BOT_RUNNER_TOKEN" | npx wrangler@latest secret put BOT_RUNNER_TOKEN
         env:
+          BOT_RUNNER_TOKEN: ${{ secrets.BOT_RUNNER_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}

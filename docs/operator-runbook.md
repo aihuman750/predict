@@ -99,6 +99,7 @@ GitHub Secrets:
 | `PREDICT_API_KEY` | Worker deploy workflow | Copied into Worker secret storage for Predict wallet positions. |
 | `REPORT_TOKEN` | Worker deploy workflow and daily report workflow | Authorizes scheduled report calls. |
 | `SITE_PASSWORD` | Worker deploy workflow | Copied into Worker secret storage for private-mode login support and encrypted Predict JWT storage. |
+| `BOT_RUNNER_TOKEN` | Worker deploy workflow and VPS runner | Shared bearer token for `/api/bot/runner/*`. |
 
 Worker secrets:
 
@@ -108,8 +109,23 @@ Worker secrets:
 - `PREDICT_API_KEY`
 - `REPORT_TOKEN`
 - `SITE_PASSWORD`
+- `BOT_RUNNER_TOKEN`
 
 The Worker deployment workflow writes these values with `wrangler secret put`.
+
+VPS runner secrets:
+
+- `BOT_RUNNER_TOKEN`
+- `PREDICT_BOT_API_KEY`
+- `PREDICT_BOT_PRIVY_PRIVATE_KEY`
+- `PREDICT_BOT_ACCOUNT_ADDRESS`
+- `PREDICT_BOT_RPC_URL`
+- `PREDICT_BOT_JWT`
+- `PREDICT_BOT_WS` (optional; set `0` to disable WebSocket subscriptions)
+- `PREDICT_BOT_WS_URL` (optional; defaults to `wss://ws.predict.fun/ws`)
+- `PREDICT_BOT_WS_API_KEY` (optional; defaults to `PREDICT_BOT_API_KEY`)
+- `FEISHU_WEBHOOK`
+- `FEISHU_SECRET`
 
 ## Schedules
 
@@ -117,6 +133,36 @@ The Worker deployment workflow writes these values with `wrangler secret put`.
 | --- | --- | --- |
 | `.github/workflows/daily-report.yml` | `0 2 * * *` UTC | Send Feishu report at 10:00 Asia/Shanghai. |
 | `.github/workflows/backtest-ingest.yml` | `25 2 * * *` UTC | Fetch the previous UTC day's BTC 1h/15m/5m historical matches and write daily D1 matrices. |
+| VPS favorite bot runner | systemd service | Poll bot commands, subscribe Predict WebSocket topics, and mirror low-frequency status to the Worker. |
+
+## Favorite Bot Runner
+
+Dry-run/control-plane smoke test:
+
+```bash
+BOT_RUNNER_TOKEN='<redacted>' \
+PREDICT_BOT_CONTROL_URL='https://predict-favorites.aihuman750.workers.dev' \
+PREDICT_BOT_DB='/var/lib/predict-bot/bot.sqlite' \
+PREDICT_BOT_LIVE=0 \
+npm run bot:runner
+```
+
+Live mode:
+
+```bash
+BOT_RUNNER_TOKEN='<redacted>' \
+PREDICT_BOT_CONTROL_URL='https://predict-favorites.aihuman750.workers.dev' \
+PREDICT_BOT_DB='/var/lib/predict-bot/bot.sqlite' \
+PREDICT_BOT_LIVE=1 \
+PREDICT_BOT_API_KEY='<redacted>' \
+PREDICT_BOT_PRIVY_PRIVATE_KEY='<redacted>' \
+PREDICT_BOT_ACCOUNT_ADDRESS='<redacted>' \
+PREDICT_BOT_RPC_URL='<redacted>' \
+PREDICT_BOT_JWT='<redacted>' \
+npm run bot:runner
+```
+
+Use dry-run for 24 hours before enabling live trading. A systemd unit template is tracked at `deploy/predict-bot-runner.service`; copy `deploy/predict-bot-runner.env.example` to `/etc/predict-bot-runner.env`, replace placeholders with real VPS secrets, and keep that environment file out of git.
 
 ## BTC Backtest D1 Setup
 

@@ -2,12 +2,13 @@
 
 ## System Overview
 
-Predict Rewards Monitor has three runtime surfaces:
+Predict Rewards Monitor has five runtime surfaces:
 
 1. Public Cloudflare Worker site for frontend assets, API routes, favorites, wallet monitoring, reports, and BTC strategy backtests.
 2. Local development server for proxying live rewards data.
 3. Predict APIs for positions, wallet auth, open orders, market metadata, and historical matches.
 4. Cloudflare D1 for BTC backtest market metadata, historical matches, ingestion runs, and daily precomputed heatmap matrices.
+5. Non-AWS VPS favorite bot runner for long-lived WebSocket subscriptions, SQLite state, and signed Predict Account orders.
 
 ```mermaid
 flowchart LR
@@ -20,9 +21,13 @@ flowchart LR
   E --> J["Predict positions API"]
   E --> K["Predict auth and orders API"]
   E --> L["Cloudflare D1 backtest DB"]
+  E --> O["BotControl Durable Object"]
   I["Daily report workflow"] --> E
   M["Backtest ingestion workflow"] --> L
   M --> N["Predict categories and matches API"]
+  P["VPS favorite bot runner"] --> O
+  P --> Q["Predict WebSocket and REST"]
+  P --> R["SQLite"]
 ```
 
 ## Frontend
@@ -101,6 +106,12 @@ Routes:
 | `POST` | `/api/site/logout` | Clear the site session cookie. |
 | `GET` | `/api/site/status` | Return whether the site is public and whether the current request is authenticated. |
 | `GET` | `/api/favorites` | Return all favorite markets. |
+| `POST` | `/api/favorites/:key/strategy` | Save favorite bot strategy settings. |
+| `GET` | `/api/bot/status` | Return low-frequency bot status mirrors for favorites. |
+| `POST` | `/api/bot/start` | Queue a start command for one favorite snapshot. |
+| `POST` | `/api/bot/stop-buying` | Queue a stop-buying command for one favorite snapshot. |
+| `GET` | `/api/bot/runner/commands` | Runner-only command feed authenticated by `BOT_RUNNER_TOKEN`. |
+| `POST` | `/api/bot/runner/status` | Runner-only status mirror update authenticated by `BOT_RUNNER_TOKEN`. |
 | `GET` | `/api/backtest/meta` | Return BTC backtest coverage, intervals, and price axes. |
 | `GET` | `/api/backtest/heatmap` | Return summed Yes/No backtest heatmap matrices for a UTC date range, interval selection, and cutoff. |
 | `GET` | `/api/points/leaderboard` | Return cached top-200 weekly points accounts with portfolio statistics. |
@@ -120,6 +131,8 @@ Routes:
 
 Production sets `SITE_ACCESS_MODE = "public"`, so static assets and normal site APIs do not require a password session. Browser write routes still enforce allowed origins. Wallet and Predict auth APIs require a private `pa_session` even in public mode because they expose wallet identifiers and JWT-backed account data. Backtest APIs and points monitor APIs are public read-only and never expose the Predict API key. If `SITE_ACCESS_MODE` is removed or set to any other value, all API routes except `/health`, `/api/site/login`, `/api/site/logout`, `/api/site/status`, public backtest reads, and token-authorized `/api/report/send` require a valid site session cookie, and static assets are served only after this check.
 
+Favorite bot browser routes always require a private `pa_session`; runner routes require `BOT_RUNNER_TOKEN`. The Worker only stores command snapshots and low-frequency statuses. The VPS runner stores high-frequency open-order, position, event, and command-offset state in SQLite.
+
 ## Data Model
 
 KV key: `favorites:v1`
@@ -137,9 +150,37 @@ Value shape:
     "yesBid": 0.056,
     "noBid": 0.942,
     "expiresAtSec": 1798794000,
+    "strategy": {
+      "side": "both",
+      "level": 2,
+      "shares": 100,
+      "amountUsd": 100,
+      "orderExpiresAtSec": 1798790400
+    },
     "url": "https://predict.fun/market/will-hylo-launch-a-token-by"
   }
 ]
+```
+
+Durable Object key: `bot-control:v1`
+
+State shape:
+
+```json
+{
+  "nextSequence": 1,
+  "commands": [],
+  "statuses": {
+    "32279": {
+      "favoriteKey": "32279",
+      "marketId": "32279",
+      "runId": "favorite-bot-1-32279",
+      "status": "resting",
+      "message": "挂单中",
+      "updatedAt": "2026-06-22T00:00:00.000Z"
+    }
+  }
+}
 ```
 
 KV key: `report:price-state:v1`

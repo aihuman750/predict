@@ -101,6 +101,185 @@ test("favorites API allows the local development server origin", async () => {
   assert.equal(response.headers.get("access-control-allow-origin"), "http://localhost:5173");
 });
 
+test("favorites API saves per-market favorite bot strategy settings", async () => {
+  const workerEnv = env();
+  const origin = "https://aihuman750.github.io";
+  await handleRequest(
+    new Request("https://worker.test/api/favorites", {
+      body: JSON.stringify({ market: { key: "nexus", title: "Nexus" } }),
+      headers: { "content-type": "application/json", origin },
+      method: "POST",
+    }),
+    workerEnv,
+  );
+
+  const response = await handleRequest(
+    new Request("https://worker.test/api/favorites/nexus/strategy", {
+      body: JSON.stringify({
+        strategy: {
+          amountUsd: 55,
+          level: 3,
+          orderExpiresAtSec: 1_782_600_000,
+          shares: 123,
+          side: "no",
+        },
+      }),
+      headers: { "content-type": "application/json", origin },
+      method: "POST",
+    }),
+    workerEnv,
+  );
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    favorite: {
+      key: "nexus",
+      strategy: {
+        amountUsd: 55,
+        level: 3,
+        orderExpiresAtSec: 1_782_600_000,
+        shares: 123,
+        side: "no",
+      },
+      title: "Nexus",
+    },
+    favorites: [{
+      key: "nexus",
+      strategy: {
+        amountUsd: 55,
+        level: 3,
+        orderExpiresAtSec: 1_782_600_000,
+        shares: 123,
+        side: "no",
+      },
+      title: "Nexus",
+    }],
+  });
+});
+
+test("favorite bot control APIs require private session and runner token", async () => {
+  const workerEnv = {
+    ...env(),
+    BOT_RUNNER_TOKEN: "runner-secret",
+    SITE_ACCESS_MODE: "public",
+    SITE_PASSWORD: "correct-password",
+  };
+
+  const statusWithoutCookie = await handleRequest(new Request("https://worker.test/api/bot/status"), workerEnv);
+  assert.equal(statusWithoutCookie.status, 401);
+
+  const runnerWithoutToken = await handleRequest(new Request("https://worker.test/api/bot/runner/commands"), workerEnv);
+  assert.equal(runnerWithoutToken.status, 401);
+
+  const runnerWithToken = await handleRequest(
+    new Request("https://worker.test/api/bot/runner/commands", {
+      headers: { authorization: "Bearer runner-secret" },
+    }),
+    workerEnv,
+  );
+  assert.equal(runnerWithToken.status, 200);
+});
+
+test("favorite bot control queues start and stop commands and mirrors runner statuses", async () => {
+  const workerEnv = {
+    ...env(),
+    BOT_RUNNER_TOKEN: "runner-secret",
+    SITE_ACCESS_MODE: "public",
+    SITE_PASSWORD: "correct-password",
+  };
+  const cookie = await loginCookie(workerEnv);
+  const origin = "https://aihuman750.github.io";
+  await handleRequest(
+    new Request("https://worker.test/api/favorites", {
+      body: JSON.stringify({
+        market: {
+          id: "470707",
+          key: "470707",
+          shareThreshold: 100,
+          spreadThreshold: 0.06,
+          strategy: { level: 2, shares: 100, side: "both" },
+          tick: 0.01,
+          title: "Will BTC go up?",
+        },
+      }),
+      headers: { "content-type": "application/json", origin },
+      method: "POST",
+    }),
+    workerEnv,
+  );
+
+  const start = await handleRequest(
+    new Request("https://worker.test/api/bot/start", {
+      body: JSON.stringify({ key: "470707" }),
+      headers: { cookie, "content-type": "application/json", origin },
+      method: "POST",
+    }),
+    workerEnv,
+  );
+  assert.equal(start.status, 200);
+  const startPayload = await start.json();
+  assert.equal(startPayload.command.type, "start");
+  assert.equal(startPayload.command.sequence, 1);
+  assert.equal(startPayload.status.status, "queued");
+
+  const commands = await handleRequest(
+    new Request("https://worker.test/api/bot/runner/commands?after=0", {
+      headers: { authorization: "Bearer runner-secret" },
+    }),
+    workerEnv,
+  );
+  assert.deepEqual((await commands.json()).commands.map((command) => command.type), ["start"]);
+
+  const report = await handleRequest(
+    new Request("https://worker.test/api/bot/runner/status", {
+      body: JSON.stringify({
+        statuses: [{
+          favoriteKey: "470707",
+          marketId: "470707",
+          message: "挂单中",
+          runId: startPayload.command.runId,
+          status: "resting",
+          updatedAt: "2026-06-22T00:00:00.000Z",
+        }],
+      }),
+      headers: { authorization: "Bearer runner-secret", "content-type": "application/json" },
+      method: "POST",
+    }),
+    workerEnv,
+  );
+  assert.equal(report.status, 200);
+
+  const status = await handleRequest(
+    new Request("https://worker.test/api/bot/status?keys=470707", {
+      headers: { cookie },
+    }),
+    workerEnv,
+  );
+  assert.deepEqual(await status.json(), {
+    statuses: {
+      470707: {
+        favoriteKey: "470707",
+        marketId: "470707",
+        message: "挂单中",
+        runId: startPayload.command.runId,
+        status: "resting",
+        updatedAt: "2026-06-22T00:00:00.000Z",
+      },
+    },
+  });
+
+  const stop = await handleRequest(
+    new Request("https://worker.test/api/bot/stop-buying", {
+      body: JSON.stringify({ key: "470707" }),
+      headers: { cookie, "content-type": "application/json", origin },
+      method: "POST",
+    }),
+    workerEnv,
+  );
+  assert.equal(stop.status, 200);
+  assert.equal((await stop.json()).command.type, "stop_buying");
+});
+
 test("report API sends the latest favorites report to Feishu and stores a price snapshot", async () => {
   const workerEnv = {
     ...env(),
