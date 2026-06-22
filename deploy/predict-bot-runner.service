@@ -1,0 +1,23 @@
+[Unit]
+Description=Predict Favorites Bot Runner
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/predict
+EnvironmentFile=/etc/predict-bot-runner.env
+ExecStart=/usr/bin/npm run bot:runner
+Restart=always
+RestartSec=5
+User=predict-bot
+Group=predict-bot
+StateDirectory=predict-bot
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/predict-bot
+
+[Install]
+WantedBy=multi-user.target

@@ -11,6 +11,14 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = true
 
+[[durable_objects.bindings]]
+name = "BOT_CONTROL"
+class_name = "BotControl"
+
+[[migrations]]
+tag = "v1-bot-control"
+new_sqlite_classes = ["BotControl"]
+
 [[kv_namespaces]]
 binding = "FAVORITES"
 id = "0e28a446d5f1460489ca5a7a8400a133"

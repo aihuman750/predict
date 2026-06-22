@@ -63,3 +63,16 @@ test("app exposes the strategy backtest view and heatmap API wiring", () => {
   assert.match(appSource, /\/api\/backtest\/meta/);
   assert.match(appSource, /\/api\/backtest\/heatmap/);
 });
+
+test("favorite list renders favorite bot strategy controls and execution buttons", () => {
+  assert.match(appSource, /FAVORITE_BOT_STATUS_LABELS/);
+  assert.match(appSource, /renderFavoriteBotStatus/);
+  assert.match(appSource, /data-bot-start/);
+  assert.match(appSource, /data-bot-stop/);
+  assert.match(appSource, /data-bot-strategy-field="orderExpiresAtSec"/);
+  assert.match(appSource, /份额\(每边\)/);
+  assert.match(appSource, /\/api\/bot\/start/);
+  assert.match(appSource, /\/api\/bot\/stop-buying/);
+  assert.match(appSource, /\/api\/bot\/status/);
+  assert.match(appSource, /\/api\/favorites\/\$\{encodeURIComponent\(key\)\}\/strategy/);
+});

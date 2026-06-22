@@ -24,6 +24,29 @@ const expireOptions = [
 ];
 const WORKER_ORIGIN = "https://predict-favorites.aihuman750.workers.dev";
 const FAVORITES_API_BASE = window.PREDICT_FAVORITES_API || (window.location.origin === WORKER_ORIGIN ? "" : WORKER_ORIGIN);
+const DEFAULT_FAVORITE_BOT_STRATEGY = {
+  amountUsd: 100,
+  level: 2,
+  orderExpiresAtSec: null,
+  shares: null,
+  side: "both",
+};
+const FAVORITE_BOT_STATUS_LABELS = {
+  buy_filled: "已成交",
+  completed: "已完成",
+  error: "错误",
+  expired: "买单到期",
+  idle: "未执行",
+  manual_attention: "需人工处理",
+  protective_sell: "保本挂卖",
+  queued: "排队中",
+  requote: "调单中",
+  resting: "挂单中",
+  running: "运行中",
+  selling_market: "卖出中",
+  stopped: "已停止",
+  waiting_effective_level: "等待有效档",
+};
 
 const views = new Set(["markets", "favorites", "wallets", "points", "backtest"]);
 const viewMeta = {
@@ -61,6 +84,9 @@ const state = {
   favoriteKeys: new Set(),
   favoriteMarkets: [],
   favoritePending: new Set(),
+  favoriteBotActionPending: new Set(),
+  favoriteBotError: "",
+  favoriteBotStatuses: new Map(),
   loaded: false,
   markets: [],
   maxExpireHrs: readExpireSetting(),
@@ -113,6 +139,58 @@ let orderbookQueueRunning = false;
 let orderbookQueueToken = 0;
 let backtestLoadTimer = 0;
 const BACKTEST_FALLBACK_CHUNK_DAYS = 7;
+
+function cleanBotStrategyNumber(value, fallback) {
+  if (value == null || value === "") return fallback;
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : fallback;
+}
+
+function normalizeFavoriteBotStrategy(strategy = {}) {
+  const side = String(strategy?.side || DEFAULT_FAVORITE_BOT_STRATEGY.side).toLowerCase();
+  const level = Number(strategy?.level);
+  return {
+    amountUsd: cleanBotStrategyNumber(strategy.amountUsd, DEFAULT_FAVORITE_BOT_STRATEGY.amountUsd),
+    level: Number.isInteger(level) && level >= 1 && level <= 5 ? level : DEFAULT_FAVORITE_BOT_STRATEGY.level,
+    orderExpiresAtSec: cleanBotStrategyNumber(strategy.orderExpiresAtSec, DEFAULT_FAVORITE_BOT_STRATEGY.orderExpiresAtSec),
+    shares: cleanBotStrategyNumber(strategy.shares, DEFAULT_FAVORITE_BOT_STRATEGY.shares),
+    side: ["yes", "no", "both"].includes(side) ? side : DEFAULT_FAVORITE_BOT_STRATEGY.side,
+  };
+}
+
+function favoriteBotKey(favorite) {
+  return String(favorite?.key || favorite?.id || "").trim();
+}
+
+function favoriteBotStatusFor(favorite) {
+  return state.favoriteBotStatuses.get(favoriteBotKey(favorite)) || { status: "idle", message: FAVORITE_BOT_STATUS_LABELS.idle };
+}
+
+function renderFavoriteBotStatus(favorite) {
+  const status = favoriteBotStatusFor(favorite);
+  const value = status.status || "idle";
+  const label = status.message || FAVORITE_BOT_STATUS_LABELS[value] || FAVORITE_BOT_STATUS_LABELS.error;
+  return `<span class="bot-status-chip bot-status-${escapeHtml(value)}">${escapeHtml(label)}</span>`;
+}
+
+function formatBotInputNumber(value, digits = 2) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "";
+  return number.toFixed(digits).replace(/\.?0+$/, "");
+}
+
+function formatBotDateTimeInputValue(epochSec) {
+  const seconds = Number(epochSec);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const date = new Date(seconds * 1000 + 8 * 60 * 60 * 1000);
+  return date.toISOString().slice(0, 16);
+}
+
+function parseBotDateTimeInputValue(value) {
+  if (!value) return null;
+  const timestamp = Date.parse(`${value}:00+08:00`);
+  return Number.isFinite(timestamp) ? Math.floor(timestamp / 1000) : null;
+}
 
 function readView() {
   const hash = window.location.hash.replace(/^#\/?/, "");
@@ -502,6 +580,29 @@ function renderFavoriteItem(favorite) {
     ? `<a class="market-link" href="${escapeHtml(favorite.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(favorite.title)} <span aria-hidden="true">↗</span></a>`
     : escapeHtml(favorite.title);
   const expires = favorite.expiresAtSec ? formatDate(favorite.expiresAtSec) : "-";
+  const strategy = normalizeFavoriteBotStrategy(favorite.strategy);
+  const key = favoriteBotKey(favorite);
+  const pending = state.favoriteBotActionPending.has(key);
+  const sideOptions = [
+    ["yes", "Yes"],
+    ["no", "No"],
+    ["both", "Both"],
+  ].map(([value, label]) => `
+    <button
+      class="strategy-option ${strategy.side === value ? "active" : ""}"
+      data-bot-strategy-side="${value}"
+      data-bot-strategy-key="${escapeHtml(key)}"
+      type="button"
+    >${label}</button>
+  `).join("");
+  const levelOptions = [1, 2, 3, 4, 5].map((value) => `
+    <button
+      class="strategy-option ${strategy.level === value ? "active" : ""}"
+      data-bot-strategy-level="${value}"
+      data-bot-strategy-key="${escapeHtml(key)}"
+      type="button"
+    >${value}</button>
+  `).join("");
 
   return `
     <div class="favorite-item">
@@ -509,12 +610,38 @@ function renderFavoriteItem(favorite) {
         <button class="favorite-btn active" data-favorite-remove="${escapeHtml(favorite.key)}" title="取消收藏">★</button>
         <div>
           <div class="market-name">${titleHtml}</div>
-          <div class="market-meta">#${escapeHtml(favorite.id || favorite.key)} · ${escapeHtml(expires)}</div>
+          <div class="market-meta">#${escapeHtml(favorite.id || favorite.key)} · ${escapeHtml(expires)} ${renderFavoriteBotStatus(favorite)}</div>
         </div>
       </div>
       <div class="favorite-prices">
         <span>Yes ${favorite.yesBid != null ? formatCents(favorite.yesBid, 1) : '<span class="muted">-</span>'}</span>
         <span>No ${favorite.noBid != null ? formatCents(favorite.noBid, 1) : '<span class="muted">-</span>'}</span>
+      </div>
+      <div class="favorite-bot-panel" data-bot-strategy="${escapeHtml(key)}">
+        <div class="strategy-group">
+          <span class="strategy-label">方向</span>
+          <div class="strategy-options">${sideOptions}</div>
+        </div>
+        <div class="strategy-group">
+          <span class="strategy-label">档位</span>
+          <div class="strategy-options">${levelOptions}</div>
+        </div>
+        <label class="strategy-field">
+          <span class="strategy-label">到期(北京时间)</span>
+          <input class="inp strategy-input strategy-time-input" type="datetime-local" value="${escapeHtml(formatBotDateTimeInputValue(strategy.orderExpiresAtSec))}" data-bot-strategy-key="${escapeHtml(key)}" data-bot-strategy-field="orderExpiresAtSec" />
+        </label>
+        <label class="strategy-field">
+          <span class="strategy-label">份额(每边)</span>
+          <input class="inp strategy-input" type="number" min="0" step="0.01" value="${escapeHtml(formatBotInputNumber(strategy.shares, 2))}" data-bot-strategy-key="${escapeHtml(key)}" data-bot-strategy-field="shares" />
+        </label>
+        <label class="strategy-field">
+          <span class="strategy-label">金额(U)</span>
+          <input class="inp strategy-input" type="number" min="0" step="0.01" value="${escapeHtml(formatBotInputNumber(strategy.amountUsd, 2))}" data-bot-strategy-key="${escapeHtml(key)}" data-bot-strategy-field="amountUsd" />
+        </label>
+        <div class="bot-actions">
+          <button class="btn btn-sm" data-bot-start="${escapeHtml(key)}" ${pending ? "disabled" : ""}>执行</button>
+          <button class="btn btn-sm ghost" data-bot-stop="${escapeHtml(key)}" ${pending ? "disabled" : ""}>停止买入</button>
+        </div>
       </div>
     </div>
   `;
@@ -1357,6 +1484,34 @@ function bindEvents() {
     button.addEventListener("click", () => removeFavorite(button.dataset.favoriteRemove));
   }
 
+  for (const button of document.querySelectorAll("[data-bot-start]")) {
+    button.addEventListener("click", () => startFavoriteBot(button.dataset.botStart));
+  }
+
+  for (const button of document.querySelectorAll("[data-bot-stop]")) {
+    button.addEventListener("click", () => stopFavoriteBotBuying(button.dataset.botStop));
+  }
+
+  for (const button of document.querySelectorAll("[data-bot-strategy-side]")) {
+    button.addEventListener("click", () => updateFavoriteBotStrategy(button.dataset.botStrategyKey, {
+      side: button.dataset.botStrategySide,
+    }));
+  }
+
+  for (const button of document.querySelectorAll("[data-bot-strategy-level]")) {
+    button.addEventListener("click", () => updateFavoriteBotStrategy(button.dataset.botStrategyKey, {
+      level: Number(button.dataset.botStrategyLevel),
+    }));
+  }
+
+  for (const input of document.querySelectorAll("[data-bot-strategy-field]")) {
+    input.addEventListener("change", () => {
+      const field = input.dataset.botStrategyField;
+      const value = field === "orderExpiresAtSec" ? parseBotDateTimeInputValue(input.value) : Number(input.value);
+      updateFavoriteBotStrategy(input.dataset.botStrategyKey, { [field]: value });
+    });
+  }
+
   for (const button of document.querySelectorAll("[data-wallet-remove]")) {
     button.addEventListener("click", () => removeWallet(button.dataset.walletRemove));
   }
@@ -1611,12 +1766,17 @@ function setFavorites(favorites) {
   state.favoriteKeys = new Set(state.favoriteMarkets.map((item) => item.key).filter(Boolean));
 }
 
+function setFavoriteBotStatuses(statuses) {
+  state.favoriteBotStatuses = new Map(Object.entries(statuses || {}));
+}
+
 async function loadFavorites({ render = true } = {}) {
   try {
     const response = await fetch(favoritesEndpoint("/api/favorites"), { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
     setFavorites(payload.favorites);
+    await loadFavoriteBotStatuses({ render: false });
     state.favoriteError = false;
   } catch (error) {
     console.error(error);
@@ -1624,6 +1784,94 @@ async function loadFavorites({ render = true } = {}) {
   } finally {
     if (render) renderPage();
   }
+}
+
+async function loadFavoriteBotStatuses({ render = true } = {}) {
+  const keys = state.favoriteMarkets.map(favoriteBotKey).filter(Boolean);
+  if (!keys.length) {
+    setFavoriteBotStatuses({});
+    return;
+  }
+  try {
+    const response = await fetch(favoritesEndpoint(`/api/bot/status?keys=${encodeURIComponent(keys.join(","))}`), { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json();
+    setFavoriteBotStatuses(payload.statuses);
+    state.favoriteBotError = "";
+  } catch (error) {
+    console.error(error);
+    state.favoriteBotError = "Bot 状态读取失败";
+  } finally {
+    if (render) renderPage({ preserveScroll: true });
+  }
+}
+
+function favoriteByKey(key) {
+  return state.favoriteMarkets.find((favorite) => favoriteBotKey(favorite) === key || favorite.key === key) || null;
+}
+
+async function saveFavoriteBotStrategy(key, strategy) {
+  const response = await fetch(favoritesEndpoint(`/api/favorites/${encodeURIComponent(key)}/strategy`), {
+    body: JSON.stringify({ strategy }),
+    headers: { "content-type": "application/json" },
+    method: "POST",
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const payload = await response.json();
+  setFavorites(payload.favorites);
+}
+
+async function updateFavoriteBotStrategy(key, patch) {
+  const favorite = favoriteByKey(key);
+  if (!favorite) return;
+  const strategy = normalizeFavoriteBotStrategy({ ...favorite.strategy, ...patch });
+  favorite.strategy = strategy;
+  renderPage({ preserveFocus: true, preserveScroll: true });
+  try {
+    await saveFavoriteBotStrategy(key, strategy);
+    state.favoriteError = false;
+  } catch (error) {
+    console.error(error);
+    state.favoriteError = true;
+  } finally {
+    renderPage({ preserveFocus: true, preserveScroll: true });
+  }
+}
+
+function setFavoriteBotStatusFromPayload(payload) {
+  const status = payload?.status;
+  if (!status?.favoriteKey) return;
+  state.favoriteBotStatuses.set(status.favoriteKey, status);
+}
+
+async function callFavoriteBotAction(key, pathname) {
+  if (!key || state.favoriteBotActionPending.has(key)) return;
+  state.favoriteBotActionPending.add(key);
+  renderPage({ preserveScroll: true });
+  try {
+    const response = await fetch(favoritesEndpoint(pathname), {
+      body: JSON.stringify({ key }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    setFavoriteBotStatusFromPayload(await response.json());
+    state.favoriteBotError = "";
+  } catch (error) {
+    console.error(error);
+    state.favoriteBotError = "Bot 操作失败";
+  } finally {
+    state.favoriteBotActionPending.delete(key);
+    renderPage({ preserveScroll: true });
+  }
+}
+
+async function startFavoriteBot(key) {
+  await callFavoriteBotAction(key, "/api/bot/start");
+}
+
+async function stopFavoriteBotBuying(key) {
+  await callFavoriteBotAction(key, "/api/bot/stop-buying");
 }
 
 async function toggleFavorite(key) {

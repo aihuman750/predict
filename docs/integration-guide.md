@@ -79,6 +79,65 @@ Response shape:
 
 The returned `favorites` array is the complete post-write list.
 
+## Favorite Bot Strategy And Control
+
+Save strategy settings for a favorite:
+
+```bash
+curl --fail --silent \
+  --request POST \
+  --cookie 'pa_session=<redacted>' \
+  --header "content-type: application/json" \
+  --data '{
+    "strategy": {
+      "side": "both",
+      "level": 2,
+      "shares": 100,
+      "amountUsd": 100,
+      "orderExpiresAtSec": 1798790400
+    }
+  }' \
+  https://predict-favorites.aihuman750.workers.dev/api/favorites/32279/strategy
+```
+
+Start bot execution for a favorite:
+
+```bash
+curl --fail --silent \
+  --request POST \
+  --cookie 'pa_session=<redacted>' \
+  --header "content-type: application/json" \
+  --data '{"key":"32279"}' \
+  https://predict-favorites.aihuman750.workers.dev/api/bot/start
+```
+
+Stop new buys for a favorite:
+
+```bash
+curl --fail --silent \
+  --request POST \
+  --cookie 'pa_session=<redacted>' \
+  --header "content-type: application/json" \
+  --data '{"key":"32279"}' \
+  https://predict-favorites.aihuman750.workers.dev/api/bot/stop-buying
+```
+
+Read bot status:
+
+```bash
+curl --fail --silent \
+  --cookie 'pa_session=<redacted>' \
+  'https://predict-favorites.aihuman750.workers.dev/api/bot/status?keys=32279'
+```
+
+Runner command feed:
+
+```bash
+curl --fail --silent \
+  --header "authorization: Bearer $BOT_RUNNER_TOKEN" \
+  'https://predict-favorites.aihuman750.workers.dev/api/bot/runner/commands?after=0'
+```
+
 ## BTC Strategy Backtest
 
 Backtest reads are public and do not require a site session. They only read D1 precomputed matrices and do not expose the Predict API key.
